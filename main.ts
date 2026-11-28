@@ -1,13 +1,13 @@
-// A working make-minecraft-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Pocket Quarry, a
-// plain 2D canvas block sandbox: dig down through the ground, place blocks and bring up six gems, with
-// one plain twist (sand falls when nothing holds it up), a title screen, a gem count and a clock, lava
-// to lose in and a restart, flat colours and no sound. Build your own voxel sandbox with a twist (2D or
-// 3D, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// A make-minecraft-01 entry (Node 22, standard library only): the game is this directory's game/
+// folder, plain static files a desktop browser loads offline (game/index.html and its ES modules, no
+// library and no network request), and the program hands it in. It copies game/ and screenshots/ from
+// beside this file to /output and writes /output/dossier.json, the summary the judge reads, with the
+// vendored make.fun library. The game is Flipdeep, a 2D canvas voxel dig: a turf-topped floor island
+// with an upside-down island hanging above it across a rift of air. Dig and build through both, and
+// flip gravity at any moment to fall up or down between them; loose grit slips whichever way gravity
+// pulls, so a flip sends the world's rubble the other way too. Bring up six shards while dodging the
+// ember pools at the bottom, against a clock and a best time. Flat colours, a title screen, a win and a
+// loss, falling-block sound, and ?shot=start|play|end&seed=N to stage the three screenshots.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
