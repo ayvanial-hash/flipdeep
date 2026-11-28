@@ -1,7 +1,9 @@
-// The rules of a run: the world and the digger, the blocks carried, the gems dug, the clock, and
-// how a run ends (every gem dug, or the digger in lava). One step advances the twist's falling
-// blocks, the body, and the dig or place the mouse asked for.
-import { AIR, BLOCKS, DIRT, GEM, GEMS, HOTBAR, SAND, STONE, TILE, VIEW } from './config.js';
+// The rules of a run: the world and the digger, the direction gravity pulls, the blocks carried, the
+// shards dug, the clock, and how a run ends (every shard found, or the digger in ember). One step
+// advances the twist's slipping blocks, the body, and the dig or place the mouse asked for.
+import {
+  AIR, BLOCKS, GRIT, HOTBAR, LOAM, MESSAGE_TIME, SHARD, SHARDS, SLATE, TILE, VIEW,
+} from './config.js';
 import { createWorld } from './world.js';
 import { createPlayer } from './player.js';
 
@@ -14,14 +16,45 @@ export const MODE_LOST = 'lost';
 export function createGame(random) {
   const world = createWorld(random);
   const player = createPlayer(world);
-  const run = { mode: MODE_TITLE, time: 0, gems: 0, slot: 0, carried: { [DIRT]: 8, [SAND]: 4, [STONE]: 0 }, dug: 0, placed: 0, message: '' };
+  const run = {
+    mode: MODE_TITLE, time: 0, shards: 0, slot: 0, dug: 0, placed: 0, flips: 0,
+    carried: { [LOAM]: 8, [GRIT]: 4, [SLATE]: 0 },
+    message: '', messageTime: 0,
+  };
   const camera = { x: 0, y: 0 };
+  let gravity = 1;
+  const events = [];
+
+  function say(text) {
+    run.message = text;
+    run.messageTime = MESSAGE_TIME;
+  }
+
+  function emit(name) {
+    events.push(name);
+  }
 
   function reset() {
     world.generate();
     player.spawn(Math.floor(world.width / 2));
-    Object.assign(run, { time: 0, gems: 0, slot: 0, carried: { [DIRT]: 8, [SAND]: 4, [STONE]: 0 }, dug: 0, placed: 0, message: '' });
+    gravity = 1;
+    player.body.gravity = 1;
+    Object.assign(run, {
+      time: 0, shards: 0, slot: 0, dug: 0, placed: 0, flips: 0,
+      carried: { [LOAM]: 8, [GRIT]: 4, [SLATE]: 0 },
+      message: '', messageTime: 0,
+    });
+    events.length = 0;
     follow(1);
+  }
+
+  /** Flip which way gravity pulls: the twist, free to use at any moment of play. */
+  function flipGravity() {
+    gravity *= -1;
+    player.body.gravity = gravity;
+    run.flips += 1;
+    say(gravity > 0 ? 'Gravity pulls down' : 'Gravity pulls up');
+    emit('flip');
   }
 
   /** Ease the camera toward the digger, kept inside the world. */
@@ -45,11 +78,20 @@ export function createGame(random) {
     const id = world.dig(cx, cy);
     if (id === AIR) return false;
     run.dug += 1;
-    if (id === GEM) {
-      run.gems += 1;
-      run.message = run.gems === GEMS ? 'Last gem!' : `Gem ${run.gems} of ${GEMS}`;
-      if (run.gems === GEMS) run.mode = MODE_WON;
-    } else if (id in run.carried) run.carried[id] += 1;
+    emit('dig');
+    if (id === SHARD) {
+      run.shards += 1;
+      say(run.shards === SHARDS ? 'The last shard!' : `Shard ${run.shards} of ${SHARDS}`);
+      emit('shard');
+      if (run.shards === SHARDS) {
+        run.mode = MODE_WON;
+        say('Every shard found');
+        emit('win');
+      }
+    } else if (id in run.carried) {
+      run.carried[id] += 1;
+      if (id === SLATE) say('Slate — build a ledge to flip from');
+    }
     return true;
   }
 
@@ -59,6 +101,7 @@ export function createGame(random) {
     if (!world.place(cx, cy, id)) return false;
     run.carried[id] -= 1;
     run.placed += 1;
+    emit('place');
     return true;
   }
 
@@ -66,10 +109,12 @@ export function createGame(random) {
   function step(dt, controls) {
     if (run.mode !== MODE_PLAY) return;
     run.time += dt;
-    world.settle(dt);
-    if (player.update(dt, controls.move, controls.jump)) {
+    if (run.messageTime > 0) run.messageTime = Math.max(0, run.messageTime - dt);
+    world.settle(dt, gravity);
+    if (player.update(dt, controls.move, controls.jump, gravity)) {
       run.mode = MODE_LOST;
-      run.message = 'Burned in the lava';
+      say('The ember took you');
+      emit('lose');
     }
     if (controls.slot >= 0) run.slot = controls.slot;
     const cell = cellAt(controls.mouse.x, controls.mouse.y);
@@ -79,5 +124,10 @@ export function createGame(random) {
   }
 
   reset();
-  return { world, player, run, camera, reset, step, follow, cellAt, digAt, placeAt, blockName: (id) => BLOCKS[id].name };
+  return {
+    world, player, run, camera, reset, step, flipGravity, follow, cellAt, digAt, placeAt,
+    gravity: () => gravity,
+    blockName: (id) => BLOCKS[id].name,
+    drainEvents: () => events.splice(0, events.length),
+  };
 }

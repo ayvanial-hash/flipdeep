@@ -38,7 +38,13 @@ const MIME: Record<string, string> = {
 };
 
 createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://localhost');
+  } catch {
+    response.writeHead(400).end('bad request');
+    return;
+  }
   let pathname: string;
   try {
     pathname = decodeURIComponent(url.pathname);

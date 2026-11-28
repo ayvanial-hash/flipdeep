@@ -1,13 +1,14 @@
 // Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens.
+// renderer paints what is there. Title, play, paused, won and lost screens; G flips gravity, M mutes.
 //
 // ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
 // the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP, VIEW } from './config.js';
+import { BEST_KEY, MESSAGE_TIME, STEP, VIEW } from './config.js';
 import { createRandom } from './random.js';
 import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_FLIP, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
 import { createRenderer } from './render.js';
+import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
 const MAX_FRAME = 0.25;
@@ -33,7 +34,7 @@ function runShot(name) {
   const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
   let painted = 0;
   function paint() {
-    renderer.draw(game, mouse, best);
+    renderer.draw(game, mouse, best, 2.2);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -43,9 +44,15 @@ function runShot(name) {
 
 function runGame() {
   const input = createInput(canvas, VIEW);
+  const audio = createAudio();
   let best = readBest();
   let accumulator = 0;
   let last = performance.now();
+
+  function say(text) {
+    game.run.message = text;
+    game.run.messageTime = MESSAGE_TIME;
+  }
 
   function finish() {
     if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
@@ -64,12 +71,21 @@ function runGame() {
     last = now;
     const actions = input.takeActions();
     const { run } = game;
+
+    if (actions & ACTION_MUTE) {
+      say(audio.toggleMuted() ? 'Sound off' : 'Sound on');
+    }
+    if (actions & ACTION_FLIP && run.mode === MODE_PLAY) game.flipGravity();
     if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
+      const first = run.mode === MODE_TITLE;
       game.reset();
       run.mode = MODE_PLAY;
       input.takeClicks();
+      audio.play('start');
+      if (first && run.messageTime === 0) say('G flips gravity — ride the rift');
     } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
     else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
+
     while (accumulator >= STEP) {
       const clicks = input.takeClicks();
       const before = run.mode;
@@ -77,7 +93,9 @@ function runGame() {
       if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
       accumulator -= STEP;
     }
-    renderer.draw(game, input.mouse, best);
+
+    for (const event of game.drainEvents()) audio.play(event);
+    renderer.draw(game, input.mouse, best, now / 1000);
   }
 
   document.addEventListener('visibilitychange', () => {
