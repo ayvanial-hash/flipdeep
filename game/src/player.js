@@ -1,78 +1,199 @@
-// The digger: a box that walks, jumps and falls through the block grid toward whichever way gravity
-// points, stopped by solid cells on each axis in turn, plus the reach test for the aimed cell.
-import { EMBER, PLAYER } from './config.js';
+// Job: the delver's body: acceleration, jumping, tile collision against the live phase grid,
+// brittle-floor collapse, cloudwool cushioning and the safe-spot memory a burial respawns you at.
+// Mining and placing are resolved by the run (game.js) so all scoring stays in one place.
 
-export function createPlayer(world) {
-  const body = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1, gravity: 1 };
+import { CFG } from './config.js';
+import { clamp } from './math.js';
 
-  function spawn(x) {
-    body.x = x + 0.5 - PLAYER.width / 2;
-    body.y = world.groundAt(x) - PLAYER.height - 0.01;
-    body.vx = 0;
-    body.vy = 0;
-    body.facing = 1;
-    body.gravity = 1;
+export class Player {
+  constructor() {
+    this.w = CFG.player.w;
+    this.h = CFG.player.h;
+    this.reset(CFG.player.startX, 4);
   }
 
-  function blocked(x, y) {
-    const x0 = Math.floor(x);
-    const x1 = Math.floor(x + PLAYER.width - 1e-4);
-    const y0 = Math.floor(y);
-    const y1 = Math.floor(y + PLAYER.height - 1e-4);
-    for (let cy = y0; cy <= y1; cy += 1) for (let cx = x0; cx <= x1; cx += 1) if (world.solid(cx, cy)) return true;
+  reset(x, y) {
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.onGround = false;
+    this.facing = 1;
+    this.coyote = 0;
+    this.jumpBuffer = 0;
+    this.walk = 0;
+    this.mineSwing = 0;
+    this.brittleTime = 0;
+    this.fallFrom = y;
+    this.cushion = 0;
+    this.invuln = 1.0;
+    this.lastSafe = { x, y };
+    this.safeTimer = 0;
+  }
+
+  get cx() { return this.x + this.w * 0.5; }
+  get cy() { return this.y + this.h * 0.5; }
+
+  update(dt, game, input) {
+    this.invuln = Math.max(0, this.invuln - dt);
+    this.cushion = Math.max(0, this.cushion - dt);
+    this.mineSwing = Math.max(0, this.mineSwing - dt * 4.2);
+
+    const P = CFG.player;
+    let dir = 0;
+    if (input.left) dir -= 1;
+    if (input.right) dir += 1;
+    if (dir !== 0) {
+      this.facing = dir;
+      this.vx += dir * P.accel * dt;
+      this.vx = clamp(this.vx, -P.run, P.run);
+      this.walk += Math.abs(this.vx) * dt * 2.2;
+    } else {
+      const f = P.friction * dt;
+      this.vx = Math.abs(this.vx) <= f ? 0 : this.vx - Math.sign(this.vx) * f;
+    }
+
+    if (input.jump) this.jumpBuffer = P.jumpBuffer;
+    this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
+    this.coyote = this.onGround ? P.coyote : Math.max(0, this.coyote - dt);
+
+    if (this.jumpBuffer > 0 && this.coyote > 0) {
+      this.vy = -P.jump;
+      this.coyote = 0;
+      this.jumpBuffer = 0;
+      this.onGround = false;
+      game.sfx('jump');
+    }
+    if (!input.jumpHeld && this.vy < 0) this.vy += P.gravity * 1.6 * dt; // short hop
+
+    this.vy = Math.min(P.maxFall, this.vy + P.gravity * dt);
+    if (input.down && !this.onGround) this.vy = Math.min(P.maxFall, this.vy + P.gravity * 0.6 * dt);
+    if (this.cushion > 0) this.vy = Math.min(7.5, this.vy);
+
+    const wasGround = this.onGround;
+    this.moveX(this.vx * dt, game);
+    this.onGround = false;
+    this.moveY(this.vy * dt, game);
+
+    if (this.onGround && !wasGround) {
+      if (this.y - this.fallFrom > 2) game.sfx('land');
+      this.fallFrom = this.y;
+    }
+    if (!this.onGround) this.fallFrom = Math.min(this.fallFrom, this.y);
+
+    if (this.onGround) {
+      const support = this.supportTile(game);
+      if (support) {
+        const st = game.phases.statusAt(support.x, support.y);
+        if (st === 'BRITTLE') {
+          this.brittleTime += dt;
+          if (this.brittleTime > 0.24) {
+            game.shatterBrittle(support.x, support.y);
+            this.brittleTime = 0;
+            this.vy = Math.max(this.vy, 1.5);
+            this.onGround = false;
+          }
+        } else {
+          this.brittleTime = 0;
+        }
+        if (game.world.at(support.x, support.y) === 9) this.cushion = 1.4;
+        if (game.world.placedAt(support.x, support.y)) game.flags.onOwnBuild = true;
+        this.safeTimer += dt;
+        if (this.safeTimer > 0.5) {
+          this.safeTimer = 0;
+          if (game.safeSpot(this.x, this.y)) this.lastSafe = { x: this.x, y: this.y };
+        }
+      }
+    } else {
+      this.safeTimer = 0;
+    }
+
+    if (this.cushion > 0 && this.overlapsSolid(game)) this.nudgeOut(game);
+    this.x = clamp(this.x, 0.2, game.world.W - this.w - 0.2);
+    if (this.y > game.world.H - 2) this.y = game.world.H - 2;
+  }
+
+  overlapsSolid(game) {
+    const x0 = Math.floor(this.x), x1 = Math.floor(this.x + this.w - 0.01);
+    const y0 = Math.floor(this.y), y1 = Math.floor(this.y + this.h - 0.01);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        if (game.isSolidTile(x, y)) return true;
+      }
+    }
     return false;
   }
 
-  /**
-   * Advance one step with `move` (-1, 0, 1), `jump` and gravity's direction (`1` down, `-1` up);
-   * returns true when the body touches ember.
-   */
-  function update(dt, move, jump, gravity) {
-    body.gravity = gravity;
-    body.vx = move * PLAYER.speed;
-    if (move !== 0) body.facing = move;
-    if (jump && body.onGround) body.vy = -gravity * PLAYER.jump;
-    body.vy += gravity * PLAYER.gravity * dt;
-    body.vy = Math.max(-PLAYER.maxFall, Math.min(PLAYER.maxFall, body.vy));
-
-    const nx = body.x + body.vx * dt;
-    if (!blocked(nx, body.y)) body.x = nx;
-    else body.vx = 0;
-
-    const ny = body.y + body.vy * dt;
-    body.onGround = false;
-    if (!blocked(body.x, ny)) body.y = ny;
-    else {
-      if (body.vy * gravity > 0) {
-        // Landing: rest against the block that stopped the fall.
-        body.y = gravity > 0 ? Math.floor(ny + PLAYER.height) - PLAYER.height - 0.001 : Math.floor(ny) + 1.001;
-        body.onGround = true;
-      } else {
-        // Bumping the far side (a jump against gravity ends here).
-        body.y = gravity > 0 ? Math.floor(ny) + 1.001 : Math.floor(ny + PLAYER.height) - PLAYER.height - 0.001;
+  moveX(dx, game) {
+    if (dx === 0) return;
+    this.x += dx;
+    const y0 = Math.floor(this.y), y1 = Math.floor(this.y + this.h - 0.01);
+    if (dx > 0) {
+      const tx = Math.floor(this.x + this.w - 0.01);
+      for (let y = y0; y <= y1; y++) if (game.isSolidTile(tx, y)) {
+        this.x = tx - this.w;
+        this.vx = 0;
+        break;
       }
-      body.vy = 0;
+    } else {
+      const tx = Math.floor(this.x);
+      for (let y = y0; y <= y1; y++) if (game.isSolidTile(tx, y)) {
+        this.x = tx + 1;
+        this.vx = 0;
+        break;
+      }
     }
-
-    // A block can slip onto the digger: nudge it out, away from gravity.
-    for (let tries = 0; blocked(body.x, body.y) && tries < 60; tries += 1) body.y -= gravity * 0.05;
-
-    const cx = body.x + PLAYER.width / 2;
-    const samples = [body.y + 0.15, body.y + PLAYER.height / 2, body.y + PLAYER.height - 0.15];
-    return samples.some((py) => world.get(Math.floor(cx), Math.floor(py)) === EMBER);
   }
 
-  /** Whether a cell is within reach of the digger's middle. */
-  function reaches(cx, cy) {
-    const mx = body.x + PLAYER.width / 2;
-    const my = body.y + PLAYER.height / 2;
-    return Math.hypot(cx + 0.5 - mx, cy + 0.5 - my) <= PLAYER.reach;
+  moveY(dy, game) {
+    if (dy === 0) return;
+    this.y += dy;
+    const x0 = Math.floor(this.x), x1 = Math.floor(this.x + this.w - 0.01);
+    if (dy > 0) {
+      const ty = Math.floor(this.y + this.h - 0.01);
+      for (let x = x0; x <= x1; x++) if (game.isSolidTile(x, ty)) {
+        this.y = ty - this.h;
+        this.vy = 0;
+        this.onGround = true;
+        break;
+      }
+    } else {
+      const ty = Math.floor(this.y);
+      for (let x = x0; x <= x1; x++) if (game.isSolidTile(x, ty)) {
+        this.y = ty + 1;
+        this.vy = 0;
+        break;
+      }
+    }
   }
 
-  /** Whether a cell overlaps the digger's box (no placing a block inside yourself). */
-  function overlaps(cx, cy) {
-    return cx + 1 > body.x && cx < body.x + PLAYER.width && cy + 1 > body.y && cy < body.y + PLAYER.height;
+  supportTile(game) {
+    const y = Math.floor(this.y + this.h + 0.05);
+    const xs = [Math.floor(this.x + 0.12), Math.floor(this.x + this.w - 0.12)];
+    for (const x of xs) {
+      if (game.isSolidTile(x, y)) return { x, y };
+    }
+    return null;
   }
 
-  return { body, spawn, update, reaches, overlaps };
+  nudgeOut(game) {
+    for (let r = 1; r <= 3; r++) {
+      for (const [dx, dy] of [[0, -r], [r, 0], [-r, 0], [0, r]]) {
+        if (!this.overlapsAt(this.x + dx * 0.4, this.y + dy * 0.4, game)) {
+          this.x += dx * 0.4;
+          this.y += dy * 0.4;
+          return;
+        }
+      }
+    }
+  }
+
+  overlapsAt(x, y, game) {
+    const x0 = Math.floor(x), x1 = Math.floor(x + this.w - 0.01);
+    const y0 = Math.floor(y), y1 = Math.floor(y + this.h - 0.01);
+    for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) {
+      if (game.isSolidTile(xx, yy)) return true;
+    }
+    return false;
+  }
 }

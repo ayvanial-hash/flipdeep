@@ -1,5 +1,6 @@
 [
-  { "name": "1-start.jpg", "query": "?shot=start&seed=7" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=7" },
-  { "name": "3-end.jpg", "query": "?shot=end&seed=7" }
+  { "name": "1-menu.png", "query": "?shot=menu&seed=20261129", "caption": "Title screen with real trial BEST numbers and earned FEATS" },
+  { "name": "2-wave.png", "query": "?shot=wave&seed=20261129", "caption": "THE WAVE SWEEPS - SOLID, BRITTLE, GONE" },
+  { "name": "3-core.png", "query": "?shot=core&seed=20261129", "caption": "A sun-core taken in the wavefront: +800, +50, CHAIN x2" },
+  { "name": "4-end.png", "query": "?shot=end&seed=20261129", "caption": "Score breakdown, collapses, time, feats and PLAY AGAIN" }
 ]

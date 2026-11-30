@@ -1,108 +1,188 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens; G flips gravity, M mutes.
+// Job: boot PHASEWELL and run its one loop. Sizes the canvas, builds or stages a run, reads input,
+// advances the game in fixed 1/60 s steps and paints the world with the right overlay: menu, HUD or end
+// screen. Routes menu and end-screen clicks.
 //
-// ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
-// the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, MESSAGE_TIME, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_FLIP, ACTION_MUTE, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer } from './render.js';
-import { createAudio } from './audio.js';
+// ?seed=N fixes the quarry. ?shot=menu|wave|core|end&seed=N stages a screenshot scene at 1042x726,
+// paints it, then sets window.__shotReady and window.__shotFacts for the capture tool.
+
+import { STEP } from './config.js';
+import { Game, MODE } from './game.js';
+import { createInput } from './input.js';
+import { Renderer } from './render.js';
+import { Audio } from './audio.js';
+import { Menu } from './menu.js';
+import { drawHud, drawEnd } from './hud.js';
+import { TRIALS, trialBests } from './trials.js';
 import { stageShot } from './shots.js';
 
-const MAX_FRAME = 0.25;
+const SHOT_W = 1042;
+const SHOT_H = 726;
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : 20261129;
 
 const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
-const renderer = createRenderer(canvas);
+const renderer = new Renderer(canvas);
+const audio = new Audio();
+const menu = new Menu();
+const input = createInput(canvas);
+const bests = trialBests();
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+let game;
+let shotFacts = null;
+if (shot) {
+  const staged = stageShot(shot, seed);
+  game = staged.game;
+  shotFacts = staged.facts;
+} else {
+  game = new Game(seed, { audio });
 }
 
-function runShot(name) {
-  const best = stageShot(name, game);
-  const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
+let worldRef = null;
+
+function applySize() {
+  const w = Math.max(720, Math.floor(window.innerWidth));
+  const h = Math.max(520, Math.floor(window.innerHeight));
+  renderer.resize(w, h);
+  game.setView(w, h);
+}
+applySize();
+
+function ensureWorld() {
+  if (game.world !== worldRef) {
+    renderer.setup(game.world, game.phases);
+    worldRef = game.world;
+  }
+}
+ensureWorld();
+
+function startRun(runSeed, trialId = '') {
+  game.trialId = trialId;
+  game.newRun(runSeed);
+  game.begin();
+  ensureWorld();
+  input.clearPointer();
+  input.takeConfirm();
+}
+
+function paint(dt) {
+  const ctx = renderer.ctx;
+  for (const f of game.drainFx()) renderer.emit(f.kind, f.x, f.y, f.n, f.color);
+  if (game.overlay === MODE.MENU) {
+    menu.draw(ctx, renderer.w, renderer.h, {
+      t: game.t,
+      save: game.save,
+      bests,
+      muted: audio.muted,
+      seed: game.seed,
+    });
+    return;
+  }
+  renderer.paintDirty();
+  renderer.draw(game, dt);
+  if (game.overlay === MODE.PLAY) drawHud(ctx, renderer.w, renderer.h, game, game.t);
+  else drawEnd(ctx, renderer.w, renderer.h, game);
+}
+
+// ---- pointer routing -------------------------------------------------------
+
+function insideRect(px, py, r) {
+  return !!r && px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+canvas.addEventListener('pointerdown', () => {
+  audio.init();
+  const px = input.pointer.x;
+  const py = input.pointer.y;
+  if (game.overlay === MODE.MENU) {
+    const id = menu.hit(px, py, renderer.w, renderer.h);
+    if (id === 'start') startRun(game.seed);
+    else if (id === 'mute') audio.toggleMute();
+    else if (id && id.startsWith('trial:')) {
+      const trial = TRIALS[Number(id.slice(6))];
+      if (trial) startRun(trial.seed, trial.id);
+    }
+  } else if (game.overlay === MODE.END) {
+    const b = game.endButtons || {};
+    if (insideRect(px, py, b.again)) startRun(game.seed);
+    else if (insideRect(px, py, b.menu)) {
+      game.newRun(game.seed);
+      ensureWorld();
+    }
+  }
+  input.takeConfirm();
+});
+
+canvas.addEventListener('pointermove', () => {
+  if (game.overlay === MODE.MENU) {
+    menu.hover = menu.hit(input.pointer.x, input.pointer.y, renderer.w, renderer.h);
+  }
+});
+
+window.addEventListener('keydown', () => audio.init());
+window.addEventListener('resize', () => {
+  if (shotFacts) return;
+  applySize();
+});
+
+// ---- loop ------------------------------------------------------------------
+
+let last = performance.now();
+let acc = 0;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+
+  if (input.takeMute()) audio.toggleMute();
+  const confirm = input.takeConfirm();
+  const restart = input.takeRestart();
+
+  if (game.overlay === MODE.MENU && confirm) startRun(game.seed);
+  else if (game.overlay === MODE.END && (confirm || restart)) startRun(game.seed);
+
+  if (game.overlay === MODE.PLAY) {
+    acc += dt;
+    const frameInput = input.read();
+    let steps = 0;
+    while (acc >= STEP && steps < 4 && game.overlay === MODE.PLAY) {
+      game.update(STEP, frameInput);
+      acc -= STEP;
+      steps += 1;
+    }
+    if (steps >= 4) acc = 0;
+    if (game.overlay !== MODE.PLAY) {
+      acc = 0;
+      input.takeConfirm();
+    }
+  } else {
+    acc = 0;
+    game.t += dt;
+  }
+
+  paint(dt);
+}
+
+if (shotFacts) {
+  renderer.resize(SHOT_W, SHOT_H);
+  game.setView(SHOT_W, SHOT_H);
+  ensureWorld();
   let painted = 0;
-  function paint() {
-    renderer.draw(game, mouse, best, 2.2);
+  const paintShot = () => {
+    paint(1 / 60);
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  const audio = createAudio();
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  function say(text) {
-    game.run.message = text;
-    game.run.messageTime = MESSAGE_TIME;
-  }
-
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
-      best = Math.floor(game.run.time);
-      try {
-        window.localStorage.setItem(BEST_KEY, String(best));
-      } catch {
-        // Storage can be off: the best time then lasts this visit only.
-      }
+    if (painted < 3) {
+      requestAnimationFrame(paintShot);
+    } else {
+      window.__shotFacts = shotFacts;
+      window.__shotReady = true;
     }
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    const actions = input.takeActions();
-    const { run } = game;
-
-    if (actions & ACTION_MUTE) {
-      say(audio.toggleMuted() ? 'Sound off' : 'Sound on');
-    }
-    if (actions & ACTION_FLIP && run.mode === MODE_PLAY) game.flipGravity();
-    if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      const first = run.mode === MODE_TITLE;
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-      audio.play('start');
-      if (first && run.messageTime === 0) say('G flips gravity — ride the rift');
-    } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
-
-    while (accumulator >= STEP) {
-      const clicks = input.takeClicks();
-      const before = run.mode;
-      game.step(STEP, { move: input.move(), jump: input.jump(), slot: input.takeSlot(), dig: clicks.dig, place: clicks.place, mouse: input.mouse });
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
-      accumulator -= STEP;
-    }
-
-    for (const event of game.drainEvents()) audio.play(event);
-    renderer.draw(game, input.mouse, best, now / 1000);
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
-  });
+  };
+  requestAnimationFrame(paintShot);
+} else {
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+window.__game = game;
