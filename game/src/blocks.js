@@ -1,5 +1,7 @@
-// Job: the ten phase-aware voxels of PHASEWELL, their hotbar order, hardness, drop and art palette.
-// Also the rules that make anchorstone permanent and phaseglass run a beat ahead of the wave.
+// Job: the twelve phase-aware voxels of PHASEWELL: ids, hotbar order, hardness, drop, special rules
+// and the palette each one is painted from. Anchorstone never phases; phaseglass runs a beat ahead of
+// the wave; a rune holds its own phase back one beat; prism lenses bend the front; beacons ping.
+// Hotbar keys are 1-0, then '-' for prism and '=' for beacon.
 
 export const AIR = 0;
 
@@ -25,8 +27,8 @@ export const BLOCKS = [
     pal: { base: '#875f44', hi: '#a3794f', lo: '#5f412c', speck: '#b58c5c' },
   },
   {
-    id: 6, name: 'glass', hard: 0.16, glow: 0, transparent: true,
-    pal: { base: '#47707e', hi: '#9ad0da', lo: '#2c4a55', speck: '#c6f0f3' },
+    id: 6, name: 'rune', hard: 0.24, glow: 2, sigil: true, holdBeat: true,
+    pal: { base: '#4a3c72', hi: '#a690ff', lo: '#2c2547', speck: '#e5dbff' },
   },
   {
     id: 7, name: 'emberbrick', hard: 0.46, glow: 1,
@@ -44,16 +46,32 @@ export const BLOCKS = [
     id: 10, name: 'anchorstone', hard: 0.90, glow: 0, neverPhase: true,
     pal: { base: '#2f3540', hi: '#525b6b', lo: '#1b2029', speck: '#f4d28c' },
   },
+  {
+    id: 11, name: 'prism', hard: 0.54, glow: 2, transparent: true, bendsWave: true,
+    pal: { base: '#315a74', hi: '#9ed8ff', lo: '#1c3948', speck: '#e9fbff' },
+  },
+  {
+    id: 12, name: 'beacon', hard: 0.30, glow: 2, ping: true,
+    pal: { base: '#6b542c', hi: '#ffd27a', lo: '#3f311a', speck: '#fff2cc' },
+  },
 ];
 
-export const BY_ID = new Map(BLOCKS.map((b) => [b.id, b]));
-export const HOTBAR = BLOCKS.map((b) => b.id);
+export const BY_ID = new Map(BLOCKS.map((block) => [block.id, block]));
+export const HOTBAR = BLOCKS.map((block) => block.id);
 
 export function blockDef(id) { return BY_ID.get(id) || null; }
-export function isOpaque(id) { return id !== AIR && !BY_ID.get(id)?.transparent; }
+
+export function isOpaque(id) {
+  if (id === AIR) return false;
+  const def = BY_ID.get(id);
+  return def ? !def.transparent : true;
+}
+
 export function hardnessOf(id) { return BY_ID.get(id)?.hard ?? 0.2; }
+
 export function dropOf(id) { return BY_ID.get(id)?.drop ?? id; }
+
 export function neverPhases(id) { return id === 10; }
 
-// Starting kit: enough to learn building, and one block of the rare permanence.
-export const START_KIT = { 1: 6, 2: 24, 5: 18, 6: 6, 8: 10, 9: 3, 10: 1 };
+// Starting kit: enough to learn, bridge, mark and ping. The staged wave scene balances on this.
+export const START_KIT = { 1: 6, 2: 24, 5: 24, 6: 8, 8: 10, 9: 3, 10: 1, 11: 2, 12: 1 };

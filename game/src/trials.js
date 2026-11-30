@@ -1,7 +1,7 @@
-// Job: the four TRIALS on the menu and their BEST numbers. BEST is not authored: each trial runs a
-// deterministic headless simulation at boot, on its own real seed and world, with the same phase
-// clock, core placement and score ledger the live run uses: reach the depth, dig the band's cores in
-// order, wait out any sweep that has eaten the rock, and bank the chain.
+// Job: the four TRIALS on the menu and the BEST numbers beside them. BEST is not authored by hand:
+// each trial runs a deterministic headless simulation at boot against its own real seed, world, phase
+// clock and score ledger, descends to its depth, waits out any sweep that has eaten the rock, digs the
+// band's cores in order and banks the chain. Same seeds, same numbers, every boot.
 
 import { CFG } from './config.js';
 import { World } from './world.js';
@@ -11,16 +11,16 @@ import { hardnessOf } from './blocks.js';
 
 export const TRIALS = CFG.trials;
 
-let cache = null;
+let cached = null;
 
 export function simulateTrial(trial) {
   const world = new World(trial.seed);
   const phases = new PhaseEngine(world);
   const stats = new RunStats();
   const band = trial.band;
-  const bandDef = CFG.bands[band];
+  const def = CFG.bands[band];
 
-  // The agent descends from the shelf through every band above the target.
+  // The simulated delver descends from the shelf through every band above the target.
   let time = 0;
   for (let b = 0; b <= band; b++) {
     time += 6 + b * 2;
@@ -28,35 +28,35 @@ export function simulateTrial(trial) {
   }
 
   const cores = world.cores
-    .filter((c) => c.band === band)
+    .filter((core) => core.band === band)
     .sort((a, b) => a.x - b.x)
-    .slice(0, Math.max(1, bandDef.cores));
+    .slice(0, Math.max(1, def.cores));
 
-  let last = 0;
-  for (const c of cores) {
-    const travel = 3.5 + Math.hypot(c.tx - 70, c.ty - bandDef.row0) * 0.12;
+  let lastCoreAt = 0;
+  for (const core of cores) {
+    const travel = 3.5 + Math.hypot(core.tx - 70, core.ty - def.row0) * 0.12;
     time += travel;
-    stats.tickChain(time - last);
-    last = time;
+    stats.tickChain(time - lastCoreAt);
+    lastCoreAt = time;
 
-    // Wait out the wave if it has eaten the core's own rock at arrival.
+    // If the front has eaten the core's own rock on arrival, wait for it to grow back.
     const clockAt = CFG.wave.headStart + time / CFG.CYCLE;
-    let p = phases.phaseAt(band, c.tx, clockAt);
-    if (p < bandDef.brittle + bandDef.gone) {
-      time += (bandDef.brittle + bandDef.gone - p) * CFG.CYCLE;
-      p = bandDef.brittle + bandDef.gone;
+    let p = phases.phaseAt(band, core.tx, clockAt, core.ty);
+    if (p < def.brittle + def.gone) {
+      time += (def.brittle + def.gone - p) * CFG.CYCLE;
+      p = def.brittle + def.gone;
     }
-    const rock = world.origAt(c.tx, c.ty);
+
+    const rock = world.origAt(core.tx, core.ty);
     time += 2.4 + hardnessOf(rock) * 7;
     if (p < 0.06) stats.rider();
 
-    const res = stats.coreTaken();
-    void res;
+    stats.coreTaken();
     stats.mined += 16 + Math.round(hardnessOf(rock) * 8);
     stats.placed += 6;
   }
 
-  // One hollower on the way down, on every band below the shelf.
+  // A hollower on the way down for every band below the shelf.
   if (band >= 1) {
     stats.hollowerDissolved();
     stats.mined += 9;
@@ -66,16 +66,19 @@ export function simulateTrial(trial) {
 }
 
 export function trialBests() {
-  if (cache) return cache;
-  cache = {};
-  for (const t of TRIALS) {
+  if (cached) return cached;
+  cached = {};
+  for (const trial of TRIALS) {
     try {
-      cache[t.id] = simulateTrial(t);
+      cached[trial.id] = simulateTrial(trial);
     } catch {
-      cache[t.id] = CFG.scoring.depthClear * (t.band + 1);
+      cached[trial.id] = CFG.scoring.depthClear * (trial.band + 1);
     }
   }
-  return cache;
+  return cached;
 }
 
-export function refreshTrialBests() { cache = null; return trialBests(); }
+export function refreshTrialBests() {
+  cached = null;
+  return trialBests();
+}

@@ -1,13 +1,14 @@
-// Job: the three Hollowers. They hover, follow the delver, eat the solid state out of nearby voxels,
-// and lose their lift when the phase wave opens the ground beneath them. Drop far enough into a phase
-// pit and they dissolve: the only weapon is timing the wave against their own meal.
+// Job: the three Hollowers. They hover inside their band, drift toward the delver, eat the solid
+// state out of nearby voxels, and lose their lift the moment the phase wave opens the ground beneath
+// them. Fall far enough into a phase pit and they come apart; timing the wave against their own meal
+// is the only weapon in the quarry.
 
 import { CFG } from './config.js';
 import { clamp } from './math.js';
 
 export class Hollower {
-  constructor(spawn, i) {
-    this.id = i;
+  constructor(spawn, index) {
+    this.id = index;
     this.x = spawn.x;
     this.y = spawn.y;
     this.homeY = spawn.y;
@@ -16,8 +17,8 @@ export class Hollower {
     this.vy = 0;
     this.mode = 'float';
     this.fallStart = spawn.y;
-    this.eatT = 0.4 + i * 0.17;
-    this.t = i * 1.7;
+    this.eatT = 0.4 + index * 0.17;
+    this.t = index * 1.7;
     this.dead = false;
     this.dissolve = 0;
     this.trail = [];
@@ -27,14 +28,14 @@ export class Hollower {
 
 export class Hollowers {
   constructor(spawns) {
-    this.list = spawns.map((s, i) => new Hollower(s, i));
+    this.list = spawns.map((spawn, i) => new Hollower(spawn, i));
     this.dissolves = 0;
   }
 
   get aliveCount() { return this.list.filter((h) => !h.dead).length; }
 
   update(dt, game) {
-    const P = game.player;
+    const player = game.player;
     for (const h of this.list) {
       if (h.dead) continue;
 
@@ -50,10 +51,10 @@ export class Hollowers {
       h.trail.unshift({ x: h.x, y: h.y });
       h.trail.length = Math.min(9, h.trail.length);
 
-      const dx = P.cx - h.x;
-      const dy = P.cy - h.y;
-      const d = Math.hypot(dx, dy);
-      const chase = clamp((18 - d) / 11, 0, 1);
+      const dx = player.cx - h.x;
+      const dy = player.cy - h.y;
+      const distance = Math.hypot(dx, dy);
+      const chase = clamp((18 - distance) / 11, 0, 1);
 
       if (h.mode === 'float') {
         const wantX = h.x + clamp(dx, -1, 1) * chase * 0.9;
@@ -70,10 +71,10 @@ export class Hollowers {
         h.eatT -= dt;
         if (h.eatT <= 0) {
           h.eatT = CFG.hollower.eatEvery;
-          if (game.hollowerEat(h)) h.eroded++;
+          if (game.hollowerEat(h)) h.eroded += 1;
         }
 
-        // The wave opening the ground under it takes its lift away.
+        // Out-of-phase ground under it (or under the hover point) removes its lift.
         const belowGone = game.phaseGONE(Math.floor(h.x), Math.floor(h.y + 0.9));
         const atGone = game.phaseGONE(Math.floor(h.x), Math.floor(h.y));
         if (belowGone || atGone) {
@@ -89,7 +90,7 @@ export class Hollowers {
         if (h.y - h.fallStart > CFG.hollower.fallAfter) {
           h.mode = 'dissolve';
           h.dissolve = 0.9;
-          this.dissolves++;
+          this.dissolves += 1;
           game.onHollowerDissolved(h);
           continue;
         }
@@ -102,7 +103,7 @@ export class Hollowers {
     }
   }
 
-  // Place a hollower for a staged scene (same entity, same rules).
+  // Put a hollower somewhere for a staged scene: the same entity, obeying the same rules afterwards.
   moveTo(index, x, y) {
     const h = this.list[index];
     if (!h) return null;

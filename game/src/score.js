@@ -1,7 +1,7 @@
-// Job: the run ledger. Tracks every counted action, keeps the sun-core chain window, and produces the
-// score breakdown the HUD and end screen show. These are the totals the menu promises:
-// 800 per core, a chain bonus, 1000 per depth cleared, 1200 per hollower, -250 per burial, +50 per
-// wave ride.
+// Job: the run ledger. Counts every scored action, keeps the sun-core chain window, and produces the
+// breakdown both the HUD and the end screen show. The numbers the menu promises live here:
+// 800 per core, a chain bonus, 1000 per depth reached, 1200 per hollower, -250 per burial, +50 per
+// wave ride. One cleared flag per named depth.
 
 import { CFG } from './config.js';
 
@@ -12,7 +12,7 @@ export class RunStats {
     this.cores = 0;
     this.collapses = 0;
     this.depthsCleared = 0;
-    this.cleared = [false, false, false, false];
+    this.cleared = new Array(CFG.bands.length).fill(false);
     this.deepest = 1;
     this.hollowers = 0;
     this.riders = 0;
@@ -29,12 +29,13 @@ export class RunStats {
   }
 
   get score() {
-    return this.coreScore + this.chainScore + this.depthScore + this.hollowerScore
-      + this.buriedScore + this.riderScore;
+    return this.coreScore + this.chainScore + this.depthScore
+      + this.hollowerScore + this.buriedScore + this.riderScore;
   }
 
   get chainMultiplier() { return Math.min(4, Math.max(1, this.chain)); }
 
+  // The chain window bleeds back to x1 if no core lands inside it.
   tickChain(dt) {
     if (this.chainTimer <= 0) return;
     this.chainTimer -= dt;
@@ -42,7 +43,7 @@ export class RunStats {
   }
 
   coreTaken() {
-    this.cores++;
+    this.cores += 1;
     this.coreScore += CFG.scoring.core;
     this.chain = Math.min(4, this.chain + 1);
     this.bestChain = Math.max(this.bestChain, this.chain);
@@ -54,28 +55,28 @@ export class RunStats {
 
   enterDepth(depth) {
     this.deepest = Math.max(this.deepest, depth);
-    const i = depth - 1;
-    if (i < 0 || i > 3 || this.cleared[i]) return 0;
-    this.cleared[i] = true;
-    this.depthsCleared++;
+    const index = depth - 1;
+    if (index < 0 || index >= this.cleared.length || this.cleared[index]) return 0;
+    this.cleared[index] = true;
+    this.depthsCleared += 1;
     this.depthScore += CFG.scoring.depthClear;
     return CFG.scoring.depthClear;
   }
 
   hollowerDissolved() {
-    this.hollowers++;
+    this.hollowers += 1;
     this.hollowerScore += CFG.scoring.hollower;
     return CFG.scoring.hollower;
   }
 
   buried() {
-    this.collapses++;
+    this.collapses += 1;
     this.buriedScore += CFG.scoring.buried;
     return CFG.scoring.buried;
   }
 
   rider() {
-    this.riders++;
+    this.riders += 1;
     this.riderScore += CFG.scoring.waveRider;
     return CFG.scoring.waveRider;
   }

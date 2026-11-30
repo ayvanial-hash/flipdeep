@@ -1,6 +1,6 @@
-// Job: the delver's body: acceleration, jumping, tile collision against the live phase grid,
-// brittle-floor collapse, cloudwool cushioning and the safe-spot memory a burial respawns you at.
-// Mining and placing are resolved by the run (game.js) so all scoring stays in one place.
+// Job: the delver's body. Acceleration, variable-height jumping, tile collision against the live phase
+// grid, brittle floor giving way, cloudwool cushioning and the remembered safe spot a burial respawns
+// at. Mining and placing live in game.js so every score point stays on one ledger.
 
 import { CFG } from './config.js';
 import { clamp } from './math.js';
@@ -45,14 +45,14 @@ export class Player {
     if (input.right) dir += 1;
     if (dir !== 0) {
       this.facing = dir;
-      this.vx += dir * P.accel * dt;
-      this.vx = clamp(this.vx, -P.run, P.run);
+      this.vx = clamp(this.vx + dir * P.accel * dt, -P.run, P.run);
       this.walk += Math.abs(this.vx) * dt * 2.2;
     } else {
-      const f = P.friction * dt;
-      this.vx = Math.abs(this.vx) <= f ? 0 : this.vx - Math.sign(this.vx) * f;
+      const drag = P.friction * dt;
+      this.vx = Math.abs(this.vx) <= drag ? 0 : this.vx - Math.sign(this.vx) * drag;
     }
 
+    // Jump buffering and coyote time: both are forgiving, neither is a cheat.
     if (input.jump) this.jumpBuffer = P.jumpBuffer;
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     this.coyote = this.onGround ? P.coyote : Math.max(0, this.coyote - dt);
@@ -64,7 +64,7 @@ export class Player {
       this.onGround = false;
       game.sfx('jump');
     }
-    if (!input.jumpHeld && this.vy < 0) this.vy += P.gravity * 1.6 * dt; // short hop
+    if (!input.jumpHeld && this.vy < 0) this.vy += P.gravity * 1.6 * dt; // releasing early = short hop
 
     this.vy = Math.min(P.maxFall, this.vy + P.gravity * dt);
     if (input.down && !this.onGround) this.vy = Math.min(P.maxFall, this.vy + P.gravity * 0.6 * dt);
@@ -84,8 +84,9 @@ export class Player {
     if (this.onGround) {
       const support = this.supportTile(game);
       if (support) {
-        const st = game.phases.statusAt(support.x, support.y);
-        if (st === 'BRITTLE') {
+        const status = game.phases.statusAt(support.x, support.y);
+        if (status === 'BRITTLE') {
+          // A cracked tile cannot carry you for long.
           this.brittleTime += dt;
           if (this.brittleTime > 0.24) {
             game.shatterBrittle(support.x, support.y);
@@ -114,8 +115,10 @@ export class Player {
   }
 
   overlapsSolid(game) {
-    const x0 = Math.floor(this.x), x1 = Math.floor(this.x + this.w - 0.01);
-    const y0 = Math.floor(this.y), y1 = Math.floor(this.y + this.h - 0.01);
+    const x0 = Math.floor(this.x);
+    const x1 = Math.floor(this.x + this.w - 0.01);
+    const y0 = Math.floor(this.y);
+    const y1 = Math.floor(this.y + this.h - 0.01);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         if (game.isSolidTile(x, y)) return true;
@@ -127,20 +130,25 @@ export class Player {
   moveX(dx, game) {
     if (dx === 0) return;
     this.x += dx;
-    const y0 = Math.floor(this.y), y1 = Math.floor(this.y + this.h - 0.01);
+    const y0 = Math.floor(this.y);
+    const y1 = Math.floor(this.y + this.h - 0.01);
     if (dx > 0) {
-      const tx = Math.floor(this.x + this.w - 0.01);
-      for (let y = y0; y <= y1; y++) if (game.isSolidTile(tx, y)) {
-        this.x = tx - this.w;
-        this.vx = 0;
-        break;
+      const edge = Math.floor(this.x + this.w - 0.01);
+      for (let y = y0; y <= y1; y++) {
+        if (game.isSolidTile(edge, y)) {
+          this.x = edge - this.w;
+          this.vx = 0;
+          break;
+        }
       }
     } else {
-      const tx = Math.floor(this.x);
-      for (let y = y0; y <= y1; y++) if (game.isSolidTile(tx, y)) {
-        this.x = tx + 1;
-        this.vx = 0;
-        break;
+      const edge = Math.floor(this.x);
+      for (let y = y0; y <= y1; y++) {
+        if (game.isSolidTile(edge, y)) {
+          this.x = edge + 1;
+          this.vx = 0;
+          break;
+        }
       }
     }
   }
@@ -148,21 +156,26 @@ export class Player {
   moveY(dy, game) {
     if (dy === 0) return;
     this.y += dy;
-    const x0 = Math.floor(this.x), x1 = Math.floor(this.x + this.w - 0.01);
+    const x0 = Math.floor(this.x);
+    const x1 = Math.floor(this.x + this.w - 0.01);
     if (dy > 0) {
-      const ty = Math.floor(this.y + this.h - 0.01);
-      for (let x = x0; x <= x1; x++) if (game.isSolidTile(x, ty)) {
-        this.y = ty - this.h;
-        this.vy = 0;
-        this.onGround = true;
-        break;
+      const edge = Math.floor(this.y + this.h - 0.01);
+      for (let x = x0; x <= x1; x++) {
+        if (game.isSolidTile(x, edge)) {
+          this.y = edge - this.h;
+          this.vy = 0;
+          this.onGround = true;
+          break;
+        }
       }
     } else {
-      const ty = Math.floor(this.y);
-      for (let x = x0; x <= x1; x++) if (game.isSolidTile(x, ty)) {
-        this.y = ty + 1;
-        this.vy = 0;
-        break;
+      const edge = Math.floor(this.y);
+      for (let x = x0; x <= x1; x++) {
+        if (game.isSolidTile(x, edge)) {
+          this.y = edge + 1;
+          this.vy = 0;
+          break;
+        }
       }
     }
   }
@@ -189,10 +202,14 @@ export class Player {
   }
 
   overlapsAt(x, y, game) {
-    const x0 = Math.floor(x), x1 = Math.floor(x + this.w - 0.01);
-    const y0 = Math.floor(y), y1 = Math.floor(y + this.h - 0.01);
-    for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) {
-      if (game.isSolidTile(xx, yy)) return true;
+    const x0 = Math.floor(x);
+    const x1 = Math.floor(x + this.w - 0.01);
+    const y0 = Math.floor(y);
+    const y1 = Math.floor(y + this.h - 0.01);
+    for (let yy = y0; yy <= y1; yy++) {
+      for (let xx = x0; xx <= x1; xx++) {
+        if (game.isSolidTile(xx, yy)) return true;
+      }
     }
     return false;
   }

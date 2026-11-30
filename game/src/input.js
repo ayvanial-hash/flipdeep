@@ -1,6 +1,7 @@
-// Job: keyboard and mouse for PHASEWELL. Held keys walk, jump and dig; the mouse aims at a voxel, left
-// click mines and right click places; digits pick a hotbar slot. Enter/Space confirm, M mutes, R
-// restarts on the end screen. One-shot presses are queued and taken once per frame.
+// Job: keyboard and mouse for PHASEWELL. Held keys walk, jump and dig; the pointer aims at a voxel,
+// left click mines, right click places; digits 1-0 pick the first ten hotbar slots and '-' / '=' pick
+// prism and beacon (11 and 12). Enter or Space confirms, M mutes, R restarts. One-shot presses are
+// queued and consumed once per frame.
 
 export function createInput(canvas) {
   const held = new Set();
@@ -29,13 +30,21 @@ export function createInput(canvas) {
     if (event.code === 'Space' || event.code === 'Enter' || event.code === 'NumpadEnter') confirmQueued = true;
     if (event.code === 'KeyM') muteQueued = true;
     if (event.code === 'KeyR') restartQueued = true;
+
     const digit = /^Digit([0-9])$/.exec(event.code);
     if (digit) slotQueued = (Number(digit[1]) + 9) % 10;
+    if (event.code === 'Minus' || event.code === 'NumpadSubtract') slotQueued = 10;
+    if (event.code === 'Equal' || event.code === 'NumpadAdd') slotQueued = 11;
+
     held.add(event.code);
     if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
   });
+
   window.addEventListener('keyup', (event) => held.delete(event.code));
-  window.addEventListener('blur', () => { held.clear(); digHeld = false; });
+  window.addEventListener('blur', () => {
+    held.clear();
+    digHeld = false;
+  });
 
   canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener('pointermove', aim);
@@ -56,12 +65,10 @@ export function createInput(canvas) {
   return {
     pointer,
     read() {
-      const left = held.has('KeyA') || held.has('ArrowLeft');
-      const right = held.has('KeyD') || held.has('ArrowRight');
       const jumpHeld = held.has('KeyW') || held.has('ArrowUp') || held.has('Space');
       const state = {
-        left,
-        right,
+        left: held.has('KeyA') || held.has('ArrowLeft'),
+        right: held.has('KeyD') || held.has('ArrowRight'),
         jump: jumpHeld,
         jumpHeld,
         down: held.has('KeyS') || held.has('ArrowDown'),
@@ -75,9 +82,24 @@ export function createInput(canvas) {
       slotQueued = -1;
       return state;
     },
-    takeConfirm() { const v = confirmQueued; confirmQueued = false; return v; },
-    takeMute() { const v = muteQueued; muteQueued = false; return v; },
-    takeRestart() { const v = restartQueued; restartQueued = false; return v; },
-    clearPointer() { pointer.x = canvas.width / 2; pointer.y = canvas.height / 2; },
+    takeConfirm() {
+      const value = confirmQueued;
+      confirmQueued = false;
+      return value;
+    },
+    takeMute() {
+      const value = muteQueued;
+      muteQueued = false;
+      return value;
+    },
+    takeRestart() {
+      const value = restartQueued;
+      restartQueued = false;
+      return value;
+    },
+    clearPointer() {
+      pointer.x = canvas.width / 2;
+      pointer.y = canvas.height / 2;
+    },
   };
 }

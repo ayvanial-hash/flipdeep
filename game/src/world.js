@@ -1,7 +1,7 @@
-// Job: build and maintain the voxel quarry for one seed. Carves four named depth bands with distinct
-// character, buries the six sun-cores, seeds anchorstone and cloudwool, plants the surface trees, and
-// applies phase destruction / regrowth to the tile arrays. Keeps a dirty set so the renderer repaints
-// only touched voxels.
+// Job: grow and maintain the quarry for one seed. Five named depth bands with distinct character (the
+// final one an inverted, ceiling-heavy seam), six buried sun-cores, seeded anchorstone and cloudwool,
+// surface trees, and the two phase transitions the wave applies to the tile arrays. The dirty set lets
+// the renderer repaint only voxels that changed.
 
 import { CFG, BAND_OF_ROW } from './config.js';
 import { RNG } from './rng.js';
@@ -9,7 +9,7 @@ import { AIR } from './blocks.js';
 
 export const T = {
   AIR: 0, LOAM: 1, GRIT: 2, SLATE: 3, TIMBER: 4, PLANK: 5,
-  GLASS: 6, EMBER: 7, PHASEGLASS: 8, CLOUD: 9, ANCHOR: 10,
+  RUNE: 6, EMBER: 7, PHASEGLASS: 8, CLOUD: 9, ANCHOR: 10, PRISM: 11, BEACON: 12,
 };
 
 export class World {
@@ -17,11 +17,11 @@ export class World {
     this.seed = (seed >>> 0) || 1;
     this.W = CFG.W;
     this.H = CFG.H;
-    const n = this.W * this.H;
-    this.type = new Uint8Array(n);
-    this.orig = new Uint8Array(n);
-    this.placed = new Uint8Array(n);
-    this.locked = new Uint8Array(n);
+    const total = this.W * this.H;
+    this.type = new Uint8Array(total);
+    this.orig = new Uint8Array(total);
+    this.placed = new Uint8Array(total);
+    this.locked = new Uint8Array(total);
     this.surface = new Uint8Array(this.W);
     this.dirty = new Set();
     this.cores = [];
@@ -31,23 +31,35 @@ export class World {
   }
 
   idx(x, y) { return y * this.W + x; }
+
   inside(x, y) { return x >= 0 && y >= 0 && x < this.W && y < this.H; }
+
   at(x, y) { return this.inside(x, y) ? this.type[y * this.W + x] : 0; }
+
   origAt(x, y) { return this.inside(x, y) ? this.orig[y * this.W + x] : 0; }
-  placedAt(x, y) { return this.inside(x, y) ? this.placed[y * this.W + x] === 1 : false; }
-  lockedAt(x, y) { return this.inside(x, y) ? this.locked[y * this.W + x] === 1 : true; }
+
+  placedAt(x, y) { return this.inside(x, y) && this.placed[y * this.W + x] === 1; }
+
+  lockedAt(x, y) { return !this.inside(x, y) || this.locked[y * this.W + x] === 1; }
 
   touch(x, y) {
     if (x >= 0 && y >= 0 && x < this.W && y < this.H) this.dirty.add(y * this.W + x);
   }
 
-  // A voxel's exposed edges depend on its neighbours, so repaint them too.
+  // A voxel's lit edges depend on its four neighbours, so those repaint too.
   touchAround(x, y) {
     this.touch(x, y);
     this.touch(x - 1, y);
     this.touch(x + 1, y);
     this.touch(x, y - 1);
     this.touch(x, y + 1);
+  }
+
+  countType(id) {
+    let count = 0;
+    const tiles = this.type;
+    for (let i = 0; i < tiles.length; i++) if (tiles[i] === id) count += 1;
+    return count;
   }
 
   setRaw(x, y, id, natural = true) {
@@ -59,13 +71,14 @@ export class World {
     this.dirty.add(i);
   }
 
-  // The wave takes a voxel. Natural rock remembers itself and regrows behind the front; a player's
-  // block phases like any other, so every bridge is only a part-time bridge.
+  // The wave takes a voxel. Natural rock remembers what it was and grows back behind the front; a
+  // player's block phases like everything else, which is why every bridge is only a part-time bridge.
   phaseGone(x, y) {
     if (!this.inside(x, y)) return;
     const i = y * this.W + x;
-    if (this.locked[i] || this.type[i] === AIR || this.type[i] === T.ANCHOR) return;
-    if (this.orig[i] === AIR) this.orig[i] = this.type[i];
+    const type = this.type[i];
+    if (this.locked[i] || type === AIR || type === T.ANCHOR) return;
+    if (this.orig[i] === AIR) this.orig[i] = type;
     this.type[i] = AIR;
     this.touchAround(x, y);
   }
@@ -80,7 +93,7 @@ export class World {
     }
   }
 
-  // Player mining. Returns the block id broken (0 if none).
+  // Player mining. Returns the block id removed, or 0. A hand-dug voxel is gone for good.
   breakTile(x, y) {
     if (!this.inside(x, y)) return 0;
     const i = y * this.W + x;
@@ -88,7 +101,7 @@ export class World {
     const id = this.type[i];
     if (id === AIR) return 0;
     this.type[i] = AIR;
-    this.orig[i] = AIR;   // dug by hand: this one does not come back with the cycle
+    this.orig[i] = AIR;
     this.placed[i] = 0;
     this.touchAround(x, y);
     return id;
@@ -105,13 +118,14 @@ export class World {
     return true;
   }
 
-  // ---- generation -------------------------------------------------------
+  // ---- generation ------------------------------------------------------
 
   generate() {
     const { W, H, rng } = this;
     this.cores = [];
     this.hollowerSpawns = [];
 
+    // A rolling shelf, sampled from two octaves of seeded value noise.
     for (let x = 0; x < W; x++) {
       const n = rng.noise1(x, 26) * 0.7 + rng.noise1(x + 91, 9) * 0.3;
       this.surface[x] = clampRow(9 + Math.round(n * 4));
@@ -128,15 +142,17 @@ export class World {
         } else if (b === 1) {
           id = r < 0.20 ? T.GRIT : r > 0.92 ? T.TIMBER : T.SLATE;
         } else if (b === 2) {
-          id = r < 0.10 ? T.GRIT : r > 0.94 ? T.EMBER : r > 0.90 ? T.GLASS : T.SLATE;
+          id = r < 0.10 ? T.GRIT : r > 0.95 ? T.EMBER : r > 0.91 ? T.RUNE : T.SLATE;
+        } else if (b === 3) {
+          id = r < 0.18 ? T.EMBER : r > 0.92 ? T.RUNE : r > 0.975 ? T.CLOUD : T.SLATE;
         } else {
-          id = r < 0.18 ? T.EMBER : r > 0.90 ? T.GLASS : r > 0.965 ? T.CLOUD : T.SLATE;
+          id = r < 0.14 ? T.EMBER : r > 0.90 ? T.PRISM : r > 0.965 ? T.RUNE : T.SLATE;
         }
         this.setRaw(x, y, id, true);
       }
     }
 
-    // Locked floor: anchorstone all the way down, never phases, never yields.
+    // The floor is locked anchorstone: never phases, never yields.
     for (let y = CFG.BEDROCK; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const i = y * W + x;
@@ -170,9 +186,9 @@ export class World {
 
   carveTunnel(x, y, len, rng, height = 2) {
     const dir = rng.chance(0.5) ? 1 : -1;
-    for (let s = 0; s < len; s++) {
-      const yy = y + Math.round(Math.sin(s * 0.26 + x * 0.07) * 1.6);
-      const x2 = x + s * dir;
+    for (let step = 0; step < len; step++) {
+      const yy = y + Math.round(Math.sin(step * 0.26 + x * 0.07) * 1.6);
+      const x2 = x + step * dir;
       if (!this.inside(x2, yy)) break;
       for (let h = 0; h < height; h++) {
         const ty = yy + h;
@@ -184,6 +200,7 @@ export class World {
 
   carveBands() {
     const rng = this.rng;
+
     // Skylight Shelf: broad shallow hollows and two long galleries.
     for (let i = 0; i < 8; i++) {
       this.carveBlob(10 + rng.int(this.W - 20), 13 + rng.int(9), 3 + rng.next() * 4, 1.6 + rng.next() * 1.5, rng);
@@ -191,7 +208,7 @@ export class World {
     this.carveTunnel(30, 17, 26, rng, 2);
     this.carveTunnel(104, 20, 30, rng, 2);
 
-    // Hum Hollow: narrow winding tunnels, one long resonant gallery.
+    // Hum Hollow: narrow winding tunnels and one long resonant gallery.
     for (let i = 0; i < 4; i++) {
       this.carveTunnel(12 + rng.int(this.W - 40), 31 + rng.int(9), 22 + rng.int(26), rng, 2);
     }
@@ -213,7 +230,7 @@ export class World {
       this.carveBlob(12 + rng.int(this.W - 24), 48 + rng.int(13), 2 + rng.next() * 2.2, 1.6, rng);
     }
 
-    // The Last Seam: tall open chambers the wave reaches late and returns to hard.
+    // The Last Seam: tall open chambers the front reaches late and returns to hard.
     for (const cx of [55, 118]) {
       this.carveBlob(cx, 71, 13, 5.2, rng, 0.14);
       this.carveBlob(cx - 9, 66, 5, 3.2, rng, 0.18);
@@ -223,6 +240,23 @@ export class World {
       this.carveBlob(15 + rng.int(this.W - 30), 65 + rng.int(12), 2.6 + rng.next() * 2.2, 2.2, rng);
     }
     this.carveTunnel(20, 78, 112, rng, 3);
+
+    // The Mirror Seam: inverted halls, heavy ceilings and two climbing shafts. Deliberately
+    // bottom-heavy so the space reads as an upside-down quarry with the wave rising through it.
+    for (const cx of [44, 82, 124]) {
+      this.carveBlob(cx, 93, 11, 5.6, rng, 0.16);
+      this.carveBlob(cx, 86, 8, 3.4, rng, 0.20);
+      this.carveBlob(cx - 7, 99, 5, 2.4, rng, 0.22);
+      this.carveBlob(cx + 7, 99, 5, 2.4, rng, 0.22);
+    }
+    for (const cx of [24, 102]) {
+      for (let ry = 83; ry < 101; ry++) {
+        this.carveBlob(cx + Math.sin(ry * 0.3) * 2, ry, 2.2, 1.5, rng, 0.2);
+      }
+    }
+    for (let i = 0; i < 7; i++) {
+      this.carveBlob(10 + rng.int(this.W - 20), 84 + rng.int(16), 2.4 + rng.next() * 2.4, 2.0, rng);
+    }
   }
 
   plantSurface() {
@@ -230,14 +264,14 @@ export class World {
     for (let x = 8; x < this.W - 6; x += 12 + rng.int(9)) {
       if (rng.chance(0.25)) continue;
       const top = this.surface[x];
-      const h = 2 + rng.int(4);
-      for (let k = 1; k <= h; k++) {
+      const height = 2 + rng.int(4);
+      for (let k = 1; k <= height; k++) {
         if (top - k < 3) break;
         this.setRaw(x, top - k, T.TIMBER, true);
       }
-      if (rng.chance(0.5) && top - h - 1 > 2) this.setRaw(x + 1, top - h, T.LOAM, true);
+      if (rng.chance(0.5) && top - height - 1 > 2) this.setRaw(x + 1, top - height, T.LOAM, true);
     }
-    // a few outcrops near the start so the shelf has silhouette
+    // A few outcrops near the start so the shelf has a silhouette.
     for (const x of [45, 52, 61, 74]) {
       const top = this.findGroundColumn(x, CFG.SKY, 26);
       if (top > 0 && this.at(x, top - 1) === AIR) this.setRaw(x, top - 1, T.SLATE, true);
@@ -246,7 +280,7 @@ export class World {
 
   seedAnchorstone() {
     const rng = this.rng;
-    for (let b = 0; b < 4; b++) {
+    for (let b = 0; b < CFG.bands.length; b++) {
       const band = CFG.bands[b];
       let placed = 0;
       let guard = 0;
@@ -256,33 +290,35 @@ export class World {
         if (this.at(x, y) === AIR) continue;
         this.setRaw(x, y, T.ANCHOR, true);
         if (this.at(x + 1, y) !== AIR && rng.chance(0.55)) this.setRaw(x + 1, y, T.ANCHOR, true);
-        placed++;
+        placed += 1;
       }
     }
   }
 
   seedCores() {
     const rng = this.rng;
+    // Six cores across five depths: one in each horizontal seam, two in the Mirror Seam.
     const layout = [
       { band: 0, x: 66, y: 17 },
       { band: 1, x: 103, y: 35 },
       { band: 2, x: 42, y: 53 },
-      { band: 2, x: 114, y: 59 },
       { band: 3, x: 55, y: 71 },
-      { band: 3, x: 118, y: 70 },
+      { band: 4, x: 70, y: 91 },
+      { band: 4, x: 120, y: 97 },
     ];
-    layout.forEach((c, i) => {
-      const band = CFG.bands[c.band];
-      const x = Math.max(6, Math.min(this.W - 7, c.x + rng.int(9) - 4));
-      const y = Math.max(band.row0 + 3, Math.min(band.row1 - 3, c.y + rng.int(5) - 2));
-      // the core sits inside one rock face; clear the two cells above so it glows out and is reachable
-      this.setRaw(x, y, c.band === 2 ? T.EMBER : T.SLATE, true);
+    layout.forEach((spot, index) => {
+      const band = CFG.bands[spot.band];
+      const x = Math.max(6, Math.min(this.W - 7, spot.x + rng.int(9) - 4));
+      const y = Math.max(band.row0 + 3, Math.min(band.row1 - 3, spot.y + rng.int(5) - 2));
+      // The core sits inside one rock face; clear a pocket above it so it glows out and is reachable.
+      this.setRaw(x, y, spot.band === 2 || spot.band === 4 ? T.EMBER : T.SLATE, true);
       this.setRaw(x, y - 1, AIR, false);
       this.setRaw(x, y - 2, AIR, false);
       this.setRaw(x - 1, y - 1, AIR, false);
       this.setRaw(x + 1, y - 1, AIR, false);
+      if (spot.band === 4) this.setRaw(x, y + 1, AIR, false);
       this.cores.push({
-        id: i, x: x + 0.5, y: y + 0.5, tx: x, ty: y, band: c.band,
+        id: index, x: x + 0.5, y: y + 0.5, tx: x, ty: y, band: spot.band,
         taken: false, halo: rng.next() * 6.28,
       });
     });
@@ -322,7 +358,7 @@ export class World {
     }
   }
 
-  // ---- queries used by gameplay / staging ------------------------------
+  // ---- queries shared by gameplay and staging ---------------------------
 
   airNear(x, y, radius = 6) {
     for (let r = 1; r <= radius; r++) {
@@ -345,4 +381,8 @@ export class World {
   }
 }
 
-function clampRow(y) { return y < CFG.SKY ? CFG.SKY : y > CFG.BEDROCK - 2 ? CFG.BEDROCK - 2 : y; }
+function clampRow(y) {
+  if (y < CFG.SKY) return CFG.SKY;
+  if (y > CFG.BEDROCK - 2) return CFG.BEDROCK - 2;
+  return y;
+}
